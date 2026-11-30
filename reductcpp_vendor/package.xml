@@ -1,14 +1,26 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>reductcpp_vendor</name>
-  <version>1.21.2</version>
+  <version>0.1.0</version>
   <description>Vendor package for the ReductStore C++ SDK.</description>
   <maintainer email="contact@reduct.store">ReductStore</maintainer>
-  <license>MIT</license>
+  <license file="LICENSE">MIT</license>
+  <url type="website">https://github.com/reductstore/rosbag2_storage_reductstore</url>
+  <url type="repository">https://github.com/reductstore/rosbag2_storage_reductstore.git</url>
+  <url type="bugtracker">https://github.com/reductstore/rosbag2_storage_reductstore/issues</url>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_vendor_package</buildtool_depend>
-  <buildtool_depend>vcstool</buildtool_depend>
+  <buildtool_depend>python3-vcstool</buildtool_depend>
+
+  <!-- The installed reductcpp config also discovers these system dependencies. -->
+  <depend>fmt</depend>
+  <depend>libconcurrentqueue-dev</depend>
+  <depend>libcpp-httplib-dev</depend>
+  <depend>libssl-dev</depend>
+  <depend>nlohmann-json-dev</depend>
+  <build_depend>pkg-config</build_depend>
+  <build_export_depend>pkg-config</build_export_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -1,5 +1,5 @@
 # Copyright (c) 2026 ReductStore
-# MIT License
+#
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
@@ -31,10 +31,9 @@ import threading
 import time
 
 from rclpy.qos import InvalidQoSProfileException
-from ros2bag.api import convert_service_to_service_event_topic
+import ros2bag.api as rosbag_api
 from ros2bag.api import convert_yaml_to_qos_profile
 from ros2bag.api import print_error
-from ros2bag.api import print_warn
 from ros2bag.verb import VerbExtension
 from ros2cli.node import NODE_NAME_PREFIX
 from rosbag2_py import Recorder
@@ -43,6 +42,7 @@ from rosbag2_py import StorageOptions
 import yaml
 
 termination_requested = threading.Event()
+print_warn = getattr(rosbag_api, 'print_warn', lambda message: f'[WARN] [ros2bag]: {message}')
 
 
 def validate_bucket_name(bucket):
@@ -264,6 +264,18 @@ class RecordVerb(VerbExtension):
         if error:
             return error
 
+        record_options = RecordOptions()
+        modern_options = hasattr(record_options, 'all_topics')
+        if not modern_options:
+            for option in (
+                'all_services', 'services', 'topic_types', 'exclude_topic_types',
+                'exclude_services', 'disable_keyboard_controls',
+            ):
+                if getattr(args, option):
+                    return print_error(
+                        f'--{option.replace("_", "-")} is not supported by this rosbag2 version'
+                    )
+
         qos_profile_overrides = {}
         if args.qos_profile_overrides_path:
             try:
@@ -284,39 +296,62 @@ class RecordVerb(VerbExtension):
                 storage_preset_profile='',
                 storage_config_uri=args.storage_config_file.name,
                 snapshot_mode=False,
-                custom_data={},
             )
-            record_options = RecordOptions()
-            record_options.all_topics = args.all_topics or args.all
-            record_options.all_services = args.all_services or args.all
+            if hasattr(storage_options, 'custom_data'):
+                # Newer writers rename storage files independently of the bag URI.
+                storage_options.custom_data = {'reductstore.bucket': bucket}
+            if modern_options:
+                record_options.all_topics = args.all_topics or args.all
+                record_options.all_services = args.all_services or args.all
+                record_options.topic_types = args.topic_types
+                record_options.services = rosbag_api.convert_service_to_service_event_topic(
+                    args.services
+                )
+                record_options.exclude_topic_types = args.exclude_topic_types
+                record_options.exclude_regex = args.exclude_regex
+                record_options.exclude_topics = args.exclude_topics
+                record_options.exclude_service_events = (
+                    rosbag_api.convert_service_to_service_event_topic(args.exclude_services)
+                )
+                record_options.compression_threads_priority = 0
+                record_options.disable_keyboard_controls = args.disable_keyboard_controls
+            else:
+                record_options.all = args.all_topics or args.all
+                exclusions = [args.exclude_regex] if args.exclude_regex else []
+                exclusions.extend(f'^{re.escape(topic)}$' for topic in args.exclude_topics)
+                record_options.exclude = '|'.join(f'(?:{value})' for value in exclusions)
             record_options.is_discovery_disabled = args.no_discovery
             record_options.topics = args.topics
-            record_options.topic_types = args.topic_types
-            record_options.services = convert_service_to_service_event_topic(args.services)
-            record_options.exclude_topic_types = args.exclude_topic_types
-            record_options.rmw_serialization_format = ''
+            if hasattr(record_options, 'output_serialization_format'):
+                record_options.output_serialization_format = ''
+            else:
+                record_options.rmw_serialization_format = ''
             record_options.topic_polling_interval = datetime.timedelta(
                 milliseconds=args.polling_interval
             )
             record_options.regex = args.regex
-            record_options.exclude_regex = args.exclude_regex
-            record_options.exclude_topics = args.exclude_topics
-            record_options.exclude_service_events = convert_service_to_service_event_topic(
-                args.exclude_services
-            )
             record_options.node_prefix = NODE_NAME_PREFIX
             record_options.compression_mode = 'NONE'
             record_options.compression_format = ''
             record_options.compression_queue_size = 0
             record_options.compression_threads = 0
-            record_options.compression_threads_priority = 0
             record_options.topic_qos_profile_overrides = qos_profile_overrides
             record_options.include_hidden_topics = args.include_hidden_topics
             record_options.include_unpublished_topics = args.include_unpublished_topics
             record_options.start_paused = args.start_paused
             record_options.ignore_leaf_topics = args.ignore_leaf_topics
             record_options.use_sim_time = args.use_sim_time
-            record_options.disable_keyboard_controls = args.disable_keyboard_controls
+
+            if not hasattr(Recorder, 'start_spin'):
+                # Humble's blocking API owns its executor and signal handlers.
+                recorder = Recorder(args.log_level)
+                try:
+                    recorder.record(
+                        storage_options, record_options, 'rosbag2_reductstore_recorder'
+                    )
+                except KeyboardInterrupt:
+                    pass
+                return None
 
             recorder = Recorder(
                 storage_options,

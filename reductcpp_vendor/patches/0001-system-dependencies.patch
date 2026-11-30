@@ -1,0 +1,89 @@
+From: ReductStore <contact@reduct.store>
+Subject: [PATCH] Build with Ubuntu system dependencies and install the SDK license
+
+Use the dependency baseline available in Ubuntu 22.04, including in the
+installed CMake config. Keep OpenSSL and the HTTP implementation maintained
+by the distribution rather than downloading private copies.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.23)
++cmake_minimum_required(VERSION 3.22)
+ 
+ set(MAJOR_VERSION 1)
+ set(MINOR_VERSION 21)
+@@ -56,3 +56,5 @@ set(REDUCT_CPP_ENABLE_TESTS OFF CACHE BOOL "Compile tests")
+ if(REDUCT_CPP_ENABLE_TESTS)
+     add_subdirectory(tests)
+ endif()
++
++install(FILES LICENSE DESTINATION share/reductcpp)
+diff --git a/cmake/InstallDependencies.cmake b/cmake/InstallDependencies.cmake
+--- a/cmake/InstallDependencies.cmake
++++ b/cmake/InstallDependencies.cmake
+@@ -43,11 +43,11 @@ if(REDUCT_CPP_USE_FETCHCONTENT)
+     # Add aliases
+     add_library(concurrentqueue::concurrentqueue ALIAS concurrentqueue)
+ else()
+-    find_package(fmt 9.1.0 REQUIRED)
+-    find_package(nlohmann_json 3.11.3 REQUIRED)
++    find_package(fmt 8.1.1 REQUIRED)
++    find_package(nlohmann_json 3.10.5 REQUIRED)
+ 
+     # If cpp-httplib is not found via find_package() search for it using pkg-config
+-    find_package(httplib 0.14 CONFIG QUIET)
++    find_package(httplib 0.10.3 CONFIG QUIET)
+-    if(NOT httplib_FOUND)
++    if(NOT TARGET httplib::httplib)
+         message(
+             STATUS
+@@ -54,7 +54,7 @@ else()
+             "cpp-httplib not found via find_package(), checking pkg-config"
+         )
+         find_package(PkgConfig REQUIRED)
+-        pkg_check_modules(httplib REQUIRED IMPORTED_TARGET cpp-httplib>=0.14.3)
++        pkg_check_modules(httplib REQUIRED IMPORTED_TARGET cpp-httplib>=0.10.3)
+         add_library(httplib::httplib ALIAS PkgConfig::httplib)
+     endif()
+ 
+@@ -69,7 +69,7 @@ else()
+     endif()
+ endif()
+ 
+-find_package(OpenSSL 3.0.13 REQUIRED)
++find_package(OpenSSL 3.0.2 REQUIRED)
+ 
+ # Set dependencies list
+ set(RCPP_DEPENDENCIES
+diff --git a/cmake/reductcpp-config.cmake.in b/cmake/reductcpp-config.cmake.in
+--- a/cmake/reductcpp-config.cmake.in
++++ b/cmake/reductcpp-config.cmake.in
+@@ -2,20 +2,20 @@
+ 
+ include(CMakeFindDependencyMacro)
+ 
+-find_dependency(fmt 9.1.0 REQUIRED)
+-find_dependency(nlohmann_json 3.11.3 REQUIRED)
+-find_package(httplib 0.14.3 QUIET)
++find_dependency(fmt 8.1.1 REQUIRED)
++find_dependency(nlohmann_json 3.10.5 REQUIRED)
++find_package(httplib 0.10.3 QUIET)
+-if(NOT httplib_FOUND)
++if(NOT TARGET httplib::httplib)
+     message(
+         STATUS
+         "cpp-httplib not found via find_package(), checking pkg-config"
+     )
+     find_package(PkgConfig REQUIRED)
+-    pkg_check_modules(httplib REQUIRED IMPORTED_TARGET cpp-httplib>=0.14.3)
++    pkg_check_modules(httplib REQUIRED IMPORTED_TARGET cpp-httplib>=0.10.3)
+     add_library(httplib::httplib ALIAS PkgConfig::httplib)
+ endif()
+ find_dependency(concurrentqueue 1.0 REQUIRED)
+-find_dependency(OpenSSL 3.0.13 REQUIRED)
++find_dependency(OpenSSL 3.0.2 REQUIRED)
+ 
+ @DATE_DEPENDENCY@
+ 

@@ -1,5 +1,5 @@
 # Copyright (c) 2026 ReductStore
-# MIT License
+#
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
@@ -152,14 +152,22 @@ class PlayVerb(VerbExtension):
         play_options.start_offset = args.start_offset
         play_options.wait_acked_timeout = args.wait_for_all_acked
 
+        storage_options = build_storage_options(
+            args.bucket,
+            args.storage_config_file.name,
+            StorageOptions,
+        )
+        if not hasattr(Player, 'start_spin'):
+            # Humble's blocking API owns its executor and signal handlers.
+            player = Player(args.log_level)
+            try:
+                player.play(storage_options, play_options)
+            except KeyboardInterrupt:
+                pass
+            return None
+
         player = Player(
-            [
-                build_storage_options(
-                    args.bucket,
-                    args.storage_config_file.name,
-                    StorageOptions,
-                )
-            ],
+            [storage_options],
             play_options,
             args.log_level,
         )
@@ -167,8 +175,11 @@ class PlayVerb(VerbExtension):
         try:
             player.start_spin()
             player.play()
+            wait_for_finish = getattr(player, 'wait_for_playback_to_finish_exclusively', None)
+            if wait_for_finish is None:
+                wait_for_finish = player.wait_for_playback_to_finish
             while not termination_requested.is_set():
-                if player.wait_for_playback_to_finish_exclusively(0.1):
+                if wait_for_finish(0.1):
                     break
         except KeyboardInterrupt:
             pass
