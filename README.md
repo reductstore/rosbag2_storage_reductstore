@@ -4,28 +4,26 @@ ROS 2 `rosbag2` storage plugin for ReductStore, with remote recording and playba
 
 ## Installation
 
-### Release Targets And Availability
+### Supported ROS Distributions
 
-The intended ROS binary targets are:
+Source builds support ROS 2 Humble, Jazzy, and Lyrical. Use the same installation commands below with the distribution matching your Ubuntu release:
 
-| ROS 2 distribution | Ubuntu | Architectures |
+| ROS 2 distribution | Ubuntu | Binary release targets |
 | --- | --- | --- |
-| Humble | 22.04 (Jammy) | amd64, arm64 |
-| Jazzy | 24.04 (Noble) | amd64, arm64 |
-| Kilted | 24.04 (Noble) | amd64, arm64 |
-| Lyrical | 26.04 (Resolute) | amd64, arm64 |
-| Rolling | 26.04 (Resolute), subject to change | amd64, arm64 |
+| [Humble](https://docs.ros.org/en/humble/Installation.html) | 22.04 (Jammy) | amd64, arm64 |
+| [Jazzy](https://docs.ros.org/en/jazzy/Installation.html) | 24.04 (Noble) | amd64, arm64 |
+| [Lyrical](https://docs.ros.org/en/lyrical/Installation.html) | 26.04 (Resolute) | amd64, arm64 |
 
-These are release targets, not a claim that every target has been verified. Humble rosbag2 API and native dependency compatibility require particular attention. Kilted reaches end of life in November 2026; recheck the [rosdistro index](https://github.com/ros/rosdistro/blob/master/index-v4.yaml) and [target platforms](https://www.ros.org/reps/rep-2000.html) before releasing, and do not publish to an end-of-life distribution.
+Clean source builds, installed-plugin discovery, external CMake consumers, and backend recording/playback tests have been verified on amd64 for all three distributions. The arm64 binaries remain release targets, not a claim of completed architecture-specific validation. Humble has a known upstream recorder shutdown limitation described under [Remote Recording](#remote-recording).
 
 **The plugin is not currently available from the ROS apt repository.** The intended package name is `ros-${ROS_DISTRO}-rosbag2-storage-reductstore`; it becomes installable only after the corresponding rosdistro release entry is merged, the ROS buildfarm succeeds, and the binaries are synced to the public repository. Use the source build below in the meantime, subject to the compatibility caveats above.
 
 ### Binary Installation (After Publication)
 
-First install ROS 2 and configure its apt repository using the [official installation instructions](https://docs.ros.org/en/jazzy/Installation.html) for your distribution. In a shell without an old source overlay loaded, select the installed distribution (Jazzy is the example):
+First install ROS 2 and configure its apt repository using the installation link for your distribution in the table above. In a shell without an old source overlay loaded, select the installed distribution. The example uses Humble; use `jazzy` or `lyrical` on their matching Ubuntu releases:
 
 ```bash
-export ROS_DISTRO=jazzy
+export ROS_DISTRO=humble
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 sudo apt update
 sudo apt install "ros-${ROS_DISTRO}-rosbag2-storage-reductstore"
@@ -35,13 +33,13 @@ ros2 reductstore --help
 
 ### Build From Source
 
-Install ROS 2 for the matching Ubuntu version first. Start a new shell that does not source a previous workspace, then create a clean workspace:
+Install ROS 2 for the matching Ubuntu version first. Start a new shell that does not source a previous workspace, then create a clean workspace. Select `humble`, `jazzy`, or `lyrical` to match your installed ROS distribution; the commands are otherwise identical:
 
 ```bash
-export ROS_DISTRO=jazzy
+export ROS_DISTRO=humble
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 sudo apt update
-sudo apt install python3-rosdep python3-colcon-common-extensions python3-vcstool
+sudo apt install build-essential cmake pkg-config python3-rosdep python3-colcon-common-extensions python3-vcstool
 # Run once per machine, if rosdep has not already been initialized:
 sudo rosdep init
 rosdep update
@@ -57,11 +55,12 @@ ros2 pkg prefix rosbag2_storage_reductstore
 ros2 reductstore --help
 ```
 
-The repository contains both `rosbag2_storage_reductstore` and `reductcpp_vendor`; keep both in the workspace so `rosdep --ignore-src` resolves only external dependencies. The vendor package fetches and builds ReductCPP v1.21.2, independently of the ROS package release version. The backend requires ReductCPP 1.19 or later for attachment APIs. Native dependencies include `libconcurrentqueue-dev`, `libcpp-httplib-dev`, `libfmt-dev`, `libssl-dev`, and `nlohmann-json3-dev`; their versions must satisfy the pinned SDK, not merely exist in apt. A successful rosdep installation alone does not prove SDK compatibility, especially on Humble/Ubuntu 22.04.
+The repository contains both `rosbag2_storage_reductstore` and `reductcpp_vendor`; keep both in the workspace so `rosdep --ignore-src` resolves only external dependencies. The vendor package fetches and builds ReductCPP v1.21.2, independently of the ROS package release version. The backend requires ReductCPP 1.19 or later for attachment APIs. Native dependencies include `libconcurrentqueue-dev`, `libcpp-httplib-dev`, `libfmt-dev`, `libssl-dev`, and `nlohmann-json3-dev`. The vendor compatibility patches allow the pinned SDK to use the system dependencies supplied by Ubuntu 22.04, 24.04, and 26.04; rosdep installs those dependencies from the package manifests.
 
 For an existing checkout, run the following from the repository root before building. `colcon build` does not install dependencies; `rosdep install` may prompt for your sudo password:
 
 ```bash
+export ROS_DISTRO=humble # Or jazzy / lyrical, matching your installed ROS distribution.
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 rosdep install --from-paths reductcpp_vendor rosbag2_storage_reductstore \
   --ignore-src --rosdistro "${ROS_DISTRO}" -y
@@ -171,13 +170,24 @@ colcon test-result --verbose
 
 Jazzy is the C++ formatting baseline. Humble's older Uncrustify produces incompatible formatting, so that formatter check is skipped on Humble; its other lint and functional tests remain enabled.
 
+### Packaging Dependency Checks
+
+The [ROS package workflow](.github/workflows/ros-package.yml) follows the same Debian dependency-validation approach as `reduct-bridge` for Humble, Jazzy, and Lyrical:
+
+1. Generate Debian metadata with Bloom and check the expected native SDK and sibling ROS package dependencies in `debian/control`.
+2. Install the generated build dependencies with `mk-build-deps`, rather than preinstalling the SDK libraries through a separate CI dependency list.
+3. Build each Debian package with inherited ROS and workspace environment variables cleared, installing the vendor package before building the plugin.
+4. Install the plugin's Debian package through apt and run the installed Python, CLI, plugin-discovery, and external CMake consumer checks using only `/opt/ros/<distribution>`.
+
+The separate [source CI workflow](.github/workflows/ci.yml) retains rosdep-driven builds and backend integration tests across all three distributions. Debian packaging checks validate dependency metadata and installed artifacts; they do not replace functional tests or constitute a completed ROS buildfarm release.
+
 ## Publishing Through ROS
 
 Publication is a maintainer operation, not part of installation. No release repository, rosdistro release, or binary publication is established by this documentation. Follow the official [first-time release guide](https://docs.ros.org/en/jazzy/How-To-Guides/Releasing/First-Time-Release.html) and [release team/repository guide](https://docs.ros.org/en/jazzy/How-To-Guides/Releasing/Release-Team-Repository.html):
 
 1. Recheck active distributions and their current Ubuntu/architecture targets. Validate clean builds, tests, installed-package dependencies, and plugin discovery for each intended target. Resolve API and native dependency incompatibilities before submitting a release; a successful Jazzy build does not establish support elsewhere.
 2. For a first ROS release, submit a `source` entry for this upstream repository to each intended distribution's `distribution.yaml` in [ros/rosdistro](https://github.com/ros/rosdistro). Wait for package-name and repository review and merge before requesting a new release repository.
-3. Join or request a release team and request a separate release repository through the issue templates in [ros2-gbp/ros2-gbp-github-org](https://github.com/ros2-gbp/ros2-gbp-github-org). A `ros2-gbp`-hosted release repository is required for Rolling and recommended for all targets. Do not assume an existing `reductstore/...-release` repository; use the actual provisioned repository URL.
+3. Join or request a release team and request a separate release repository through the issue templates in [ros2-gbp/ros2-gbp-github-org](https://github.com/ros2-gbp/ros2-gbp-github-org). A `ros2-gbp`-hosted release repository is recommended for all three targets. Do not assume an existing `reductstore/...-release` repository; use the actual provisioned repository URL.
 4. Install Bloom and the ROS release tools as described in the official guide. When preparing an actual release, generate and review package-local changelogs with `catkin_generate_changelog --all`, then choose a common ROS package version for both packages in this multi-package repository, separate from the pinned upstream ReductCPP SDK version. Use the standard `catkin_prepare_release` process to update versions and create the upstream release tag. This tool commits, tags, and pushes by default: run it only with release authorization and review its options and your branch protection requirements first.
 5. Run Bloom once per distribution, substituting the desired target below. Configure the upstream URL as `https://github.com/reductstore/rosbag2_storage_reductstore.git`, the reviewed upstream release tag, the development branch, and the provisioned release repository when prompted. Release both packages together; the vendor package must be available to the plugin's buildfarm build.
 

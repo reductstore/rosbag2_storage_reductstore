@@ -20,20 +20,10 @@ jobs:
             ubuntu: '24.04'
             codename: noble
             image: ros:jazzy-ros-base-noble
-          # Kilted is still active in the index, but expires in November 2026.
-          # Remove it once rosdistro marks it EOL; it is NOT an allowed failure.
-          - ros_distro: kilted
-            ubuntu: '24.04'
-            codename: noble
-            image: ros:kilted-ros-base-noble
           - ros_distro: lyrical
             ubuntu: '26.04'
             codename: resolute
             image: ros:lyrical-ros-base-resolute
-          - ros_distro: rolling
-            ubuntu: '26.04'
-            codename: resolute
-            image: ros:rolling-ros-base-resolute
     # Use official images rather than depending on a hosted 26.04 runner.
     container: ${{ matrix.image }}
     defaults:
@@ -52,10 +42,6 @@ jobs:
           RS_API_TOKEN: integration-token
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Flag Kilted support expiry
-        if: matrix.ros_distro == 'kilted'
-        run: |
-          printf '%s\n' '::warning::Kilted reaches EOL in November 2026. Recheck the rosdistro index before release and remove this target once marked EOL.'
       - name: Install build tools and manifest dependencies
         run: |
           apt-get update
@@ -68,6 +54,7 @@ jobs:
           # shellcheck source=/dev/null
           source "/opt/ros/$ROS_DISTRO/setup.bash"
           rosdep install --from-paths reductcpp_vendor rosbag2_storage_reductstore --ignore-src --rosdistro "$ROS_DISTRO" -y
+          rosdep check --from-paths reductcpp_vendor rosbag2_storage_reductstore --ignore-src --rosdistro "$ROS_DISTRO"
       - name: Build packages
         run: |
           unset PYTHONPATH
@@ -90,41 +77,6 @@ jobs:
           source "/opt/ros/$ROS_DISTRO/setup.bash"
           source "$GITHUB_WORKSPACE/install/setup.bash"
           smoke_dir=$(mktemp -d /tmp/reductstore-installation.XXXXXX)
-          cp rosbag2_storage_reductstore/test/test_installation.py "$smoke_dir/"
-          pushd "$smoke_dir"
-          python3 test_installation.py
-          popd
-      # A representative release-style binary check, not a publish/release job.
-      - name: Build and install Bloom Debian packages (Jazzy)
-        if: matrix.ros_distro == 'jazzy'
-        run: |
-          unset PYTHONPATH
-          # shellcheck source=/dev/null
-          source "/opt/ros/$ROS_DISTRO/setup.bash"
-          apt-get install --yes --no-install-recommends python3-bloom fakeroot debhelper dh-python
-          # Bloom needs a rosdep rule for the not-yet-released sibling package.
-          printf 'reductcpp_vendor:\n  ubuntu: [ros-%s-reductcpp-vendor]\n' "$ROS_DISTRO" > /tmp/reductstore-release-rosdep.yaml
-          printf '%s\n' 'yaml file:///tmp/reductstore-release-rosdep.yaml' > /etc/ros/rosdep/sources.list.d/00-reductstore-release.list
-          rosdep update --rosdistro "$ROS_DISTRO"
-          release_dir=$(mktemp -d /tmp/reductstore-release.XXXXXX)
-          cp -a reductcpp_vendor rosbag2_storage_reductstore "$release_dir/"
-          for package in reductcpp_vendor rosbag2_storage_reductstore; do
-            pushd "$release_dir/$package"
-            bloom-generate rosdebian --ros-distro "$ROS_DISTRO" --os-name ubuntu --os-version '${{ matrix.codename }}'
-            # Source tests ran above; installation-dependent tests run after dpkg installs.
-            DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b
-            popd
-            deb_package=${package//_/-}
-            apt-get install --yes "$release_dir/ros-$ROS_DISTRO-$deb_package"_*.deb
-          done
-      - name: Test Debian installation without the colcon overlay (Jazzy)
-        if: matrix.ros_distro == 'jazzy'
-        run: |
-          # A new shell sources only /opt/ros, never the source-build overlay.
-          unset PYTHONPATH
-          # shellcheck source=/dev/null
-          source "/opt/ros/$ROS_DISTRO/setup.bash"
-          smoke_dir=$(mktemp -d /tmp/reductstore-debian-installation.XXXXXX)
           cp rosbag2_storage_reductstore/test/test_installation.py "$smoke_dir/"
           pushd "$smoke_dir"
           python3 test_installation.py
