@@ -3,22 +3,30 @@
   <name>rosbag2_storage_reductstore</name>
   <version>0.1.0</version>
   <description>ReductStore storage plugin and remote record and playback CLI for rosbag2 on ROS 2.</description>
-  <maintainer email="contact@reduct.store">ReductStore</maintainer>
-  <license>MIT</license>
+  <maintainer email="info@reduct.store">ReductSoftware UG</maintainer>
+  <license file="LICENSE">MIT</license>
+  <license file="LICENSE.apache2">Apache-2.0</license>
+  <url type="website">https://www.reduct.store</url>
+  <url type="repository">https://github.com/reductstore/rosbag2_storage_reductstore.git</url>
+  <url type="bugtracker">https://github.com/reductstore/rosbag2_storage_reductstore/issues</url>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
+  <depend condition="$ROS_DISTRO == 'humble'">ament_index_cpp</depend>
   <depend>pluginlib</depend>
+  <depend>rcutils</depend>
   <depend>reductcpp_vendor</depend>
   <depend>rosbag2_storage</depend>
   <depend>yaml_cpp_vendor</depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>ros2bag</exec_depend>
   <exec_depend>ros2cli</exec_depend>
   <exec_depend>rosbag2_py</exec_depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_test</test_depend>
+  <test_depend>ament_index_python</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
   <test_depend>std_msgs</test_depend>

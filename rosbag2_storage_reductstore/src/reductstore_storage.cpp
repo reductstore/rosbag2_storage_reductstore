@@ -1,5 +1,5 @@
 // Copyright (c) 2026 ReductStore
-// MIT License
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
@@ -39,6 +39,10 @@
 #include "rcutils/logging_macros.h"
 #include "rcutils/allocator.h"
 #include "rcutils/types/uint8_array.h"
+
+#if ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+#include "compat/message_definition_cache.hpp"
+#endif
 
 constexpr const char * kLogger = "rosbag2_storage_reductstore";
 
@@ -153,7 +157,18 @@ void ReductStoreStorage::open(
   }
 
   config_ = load_config(storage_options.storage_config_uri);
-  bucket_name_ = bucket_name_from_uri(storage_options.uri);
+  auto bucket_uri = storage_options.uri;
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+  // Newer transports rewrite URIs as bagfile names; preserve the requested bucket.
+  const auto explicit_bucket = storage_options.custom_data.find("reductstore.bucket");
+  if (explicit_bucket != storage_options.custom_data.end()) {
+    if (bucket_name_from_uri(explicit_bucket->second) != explicit_bucket->second) {
+      throw std::runtime_error("ReductStore explicit bucket name must not contain a path");
+    }
+    bucket_uri = explicit_bucket->second;
+  }
+#endif
+  bucket_name_ = bucket_name_from_uri(bucket_uri);
   uri_ = storage_options.uri;
 
   reduct::HttpOptions client_options{};
@@ -210,7 +225,14 @@ void ReductStoreStorage::write(
   write_messages(messages);
 }
 
-void ReductStoreStorage::write_messages(
+bool ReductStoreStorage::write_message(
+  std::shared_ptr<const rosbag2_storage::SerializedBagMessage> msg)
+{
+  write_messages({std::move(msg)});
+  return true;
+}
+
+std::vector<size_t> ReductStoreStorage::write_messages(
   const std::vector<std::shared_ptr<const rosbag2_storage::SerializedBagMessage>> & messages)
 {
   if (!bucket_) {
@@ -223,6 +245,7 @@ void ReductStoreStorage::write_messages(
     write_batch(messages, begin, end);
     begin = end;
   }
+  return {};
 }
 
 void ReductStoreStorage::write_batch(
@@ -264,12 +287,34 @@ void ReductStoreStorage::add_message_to_batch(
                                 "' has no payload buffer");
   }
 
+#if ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+  const auto timestamp = reduct::IClient::Time(std::chrono::nanoseconds(message.time_stamp));
+#else
   const auto timestamp = reduct::IClient::Time(std::chrono::nanoseconds(message.recv_timestamp));
+#endif
   const auto * data = reinterpret_cast<const char *>(serialized_data->buffer);
   batch.AddRecord(entry_name, timestamp,
                   std::string(data == nullptr ? "" : data, serialized_data->buffer_length));
 }
 
+#if ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+void ReductStoreStorage::create_topic(const rosbag2_storage::TopicMetadata & topic)
+{
+  if (!bucket_) {
+    throw std::runtime_error("ReductStore bucket is not initialized; call open() first");
+  }
+
+  // Humble does not supply schemas to storage plugins. Use its upstream
+  // resolver privately because the MCAP package does not install this API.
+  detail::MessageDefinitionCache source;
+  const auto [format, definition] = source.get_full_text(topic.type);
+  if (format == detail::Format::UNKNOWN || definition.empty()) {
+    throw std::runtime_error("Cannot resolve a complete message definition for '" + topic.type +
+        "'");
+  }
+  persist_topic(topic, topic.type, definition);
+}
+#else
 void ReductStoreStorage::update_metadata(const rosbag2_storage::BagMetadata & bag_metadata)
 {
   RCUTILS_LOG_DEBUG_NAMED(
@@ -302,14 +347,24 @@ void ReductStoreStorage::create_topic(
     message_definition.encoding.c_str(), message_definition.encoded_message_definition.size(),
     message_definition.type_hash.c_str());
 
-  topics_.insert_or_assign(topic.name, topic);
   message_definitions_.insert_or_assign(topic.name, message_definition);
+  persist_topic(topic, message_definition.topic_type,
+      message_definition.encoded_message_definition);
+}
+#endif
+
+void ReductStoreStorage::persist_topic(
+  const rosbag2_storage::TopicMetadata & topic,
+  const std::string & topic_type,
+  const std::string & definition)
+{
+  topics_.insert_or_assign(topic.name, topic);
 
   const std::string schema_json =
     "{\"encoding\":" + json_quote(topic.serialization_format) +
     ",\"topic\":" + json_quote(topic.name) +
-    ",\"schema_name\":" + json_quote(message_definition.topic_type) +
-    ",\"schema\":" + json_quote(message_definition.encoded_message_definition) + "}";
+    ",\"schema_name\":" + json_quote(topic_type) +
+    ",\"schema\":" + json_quote(definition) + "}";
   const reduct::IBucket::AttachmentMap attachments{{"$schema", schema_json}};
   const auto entry_name = entry_name_from_topic(topic.name);
   const auto error = bucket_->WriteAttachments(entry_name, attachments);
@@ -323,9 +378,12 @@ void ReductStoreStorage::remove_topic(const rosbag2_storage::TopicMetadata & top
 {
   RCUTILS_LOG_DEBUG_NAMED(kLogger, "remove_topic called: name='%s'", topic.name.c_str());
   topics_.erase(topic.name);
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
   message_definitions_.erase(topic.name);
+#endif
 }
 
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
 bool ReductStoreStorage::set_read_order(const rosbag2_storage::ReadOrder & read_order)
 {
   RCUTILS_LOG_DEBUG_NAMED(
@@ -340,6 +398,7 @@ bool ReductStoreStorage::set_read_order(const rosbag2_storage::ReadOrder & read_
   }
   return true;
 }
+#endif
 
 std::vector<std::string> ReductStoreStorage::filtered_entry_names() const
 {
@@ -351,6 +410,7 @@ std::vector<std::string> ReductStoreStorage::filtered_entry_names() const
 
   std::optional<std::regex> include_regex;
   std::optional<std::regex> exclude_regex;
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
   try {
     if (!filter_.regex.empty()) {
       include_regex.emplace(filter_.regex);
@@ -362,20 +422,30 @@ std::vector<std::string> ReductStoreStorage::filtered_entry_names() const
     throw std::runtime_error("Invalid ReductStore topic filter regex: " +
         std::string(error.what()));
   }
+#endif
 
   const auto contains_topic = [](const std::vector<std::string> & topics,
     const std::string & topic) {
       return std::find(topics.begin(), topics.end(), topic) != topics.end();
     };
-  const auto has_name_filter = !filter_.topics.empty() || !filter_.services_events.empty();
+  auto has_name_filter = !filter_.topics.empty();
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+  has_name_filter = has_name_filter || !filter_.services_events.empty();
+#endif
   std::vector<std::string> names;
   names.reserve(entries_result.result.size());
   for (const auto & entry : entries_result.result) {
     const auto topic = "/" + entry.name;
-    const auto included_by_name = contains_topic(filter_.topics, topic) ||
-      contains_topic(filter_.services_events, topic);
+    auto included_by_name = contains_topic(filter_.topics, topic);
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+    included_by_name = included_by_name || contains_topic(filter_.services_events, topic);
+#endif
+#if ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+    constexpr bool excluded_by_name = false;
+#else
     const auto excluded_by_name = contains_topic(filter_.exclude_topics, topic) ||
       contains_topic(filter_.exclude_service_events, topic);
+#endif
     if ((has_name_filter && !included_by_name) || excluded_by_name ||
       (include_regex && !std::regex_search(topic, *include_regex)) ||
       (exclude_regex && std::regex_search(topic, *exclude_regex)))
@@ -507,8 +577,12 @@ std::shared_ptr<rosbag2_storage::SerializedBagMessage> ReductStoreStorage::read_
       static_cast<void>(result);
       delete data;
     });
+#if ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+  message->time_stamp = timestamp;
+#else
   message->recv_timestamp = timestamp;
   message->send_timestamp = timestamp;
+#endif
   message->topic_name = "/" + record.entry;
   return message;
 }
@@ -575,9 +649,13 @@ std::vector<rosbag2_storage::TopicMetadata> ReductStoreStorage::get_all_topics_a
     topic.name = topic_name;
     topic.type = topic_type;
     topic.serialization_format = serialization_format;
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
     message_definitions_.insert_or_assign(
       topic.name,
         rosbag2_storage::MessageDefinition{topic_type, serialization_format, definition, ""});
+#else
+    static_cast<void>(definition);
+#endif
     topics_.insert_or_assign(topic.name, topic);
     RCUTILS_LOG_DEBUG_NAMED(
       kLogger, "Discovered ReductStore topic '%s' with type '%s'", topic.name.c_str(),
@@ -587,6 +665,7 @@ std::vector<rosbag2_storage::TopicMetadata> ReductStoreStorage::get_all_topics_a
   return topics;
 }
 
+#if !ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
 void ReductStoreStorage::get_all_message_definitions(
   std::vector<rosbag2_storage::MessageDefinition> & definitions)
 {
@@ -609,6 +688,7 @@ void ReductStoreStorage::get_all_message_definitions(
     definitions.push_back(message_definitions_.at(topic_name));
   }
 }
+#endif
 
 rosbag2_storage::BagMetadata ReductStoreStorage::get_metadata()
 {
@@ -684,6 +764,10 @@ uint64_t ReductStoreStorage::get_minimum_split_file_size() const {return 0;}
 
 void ReductStoreStorage::set_filter(const rosbag2_storage::StorageFilter & storage_filter)
 {
+#if ROSBAG2_STORAGE_REDUCTSTORE_LEGACY_API
+  RCUTILS_LOG_DEBUG_NAMED(kLogger, "set_filter called: topic_count=%zu",
+      storage_filter.topics.size());
+#else
   RCUTILS_LOG_DEBUG_NAMED(
     kLogger,
     "set_filter called: topic_count=%zu, first_topic='%s', service_event_count=%zu, "
@@ -695,6 +779,7 @@ void ReductStoreStorage::set_filter(const rosbag2_storage::StorageFilter & stora
     storage_filter.exclude_topics.size(),
     storage_filter.exclude_topics.empty() ? "" : storage_filter.exclude_topics.front().c_str(),
     storage_filter.exclude_service_events.size(), storage_filter.regex_to_exclude.c_str());
+#endif
   filter_ = storage_filter;
 }
 

@@ -1,0 +1,102 @@
+name: ROS Package
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-package:
+    name: ${{ matrix.ros_distro }} Debian package (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ros_distro: humble
+            codename: jammy
+            image: ros:humble-ros-base-jammy
+          - ros_distro: jazzy
+            codename: noble
+            image: ros:jazzy-ros-base-noble
+          - ros_distro: lyrical
+            codename: resolute
+            image: ros:lyrical-ros-base-resolute
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      ROS_DISTRO: ${{ matrix.ros_distro }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install packaging tools and initialize rosdep
+        run: |
+          apt-get update
+          # Project dependencies must come from generated Debian metadata, not rosdep install.
+          apt-get install --yes --no-install-recommends build-essential cmake git curl python3-bloom python3-rosdep devscripts equivs debhelper dh-python
+          if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+            rosdep init
+          fi
+          # Bloom must resolve the unreleased sibling before generating plugin control.
+          printf 'reductcpp_vendor:\n  ubuntu: [ros-%s-reductcpp-vendor]\n' "$ROS_DISTRO" > /tmp/reductstore-release-rosdep.yaml
+          printf '%s\n' 'yaml file:///tmp/reductstore-release-rosdep.yaml' > /etc/ros/rosdep/sources.list.d/00-reductstore-release.list
+          rosdep update --rosdistro "$ROS_DISTRO"
+      - name: Generate, verify, build and install Debian packages
+        run: |
+          set -euo pipefail
+          release_dir=$(mktemp -d /tmp/reductstore-release.XXXXXX)
+          cp -a reductcpp_vendor rosbag2_storage_reductstore "$release_dir/"
+          for package in reductcpp_vendor rosbag2_storage_reductstore; do
+            pushd "$release_dir/$package"
+            bloom-generate rosdebian --ros-distro "$ROS_DISTRO" --os-name ubuntu --os-version '${{ matrix.codename }}'
+            python3 - "$package" "$ROS_DISTRO" <<'PY'
+          import re
+          import sys
+          from email.parser import Parser
+          from pathlib import Path
+
+          package, distro = sys.argv[1:]
+          # Parse the field including continuation lines, not binary-package Depends.
+          control = Parser().parsestr(Path("debian/control").read_text().split("\n\n", 1)[0])
+          field = control.get("Build-Depends", "")
+          dependencies = {
+              match.group(1)
+              for item in field.split(",")
+              if (match := re.match(r"\s*([a-zA-Z0-9+.-]+)", item))
+          }
+          expected = (
+              {"libconcurrentqueue-dev", "libcpp-httplib-dev", "libfmt-dev",
+               "libssl-dev", "nlohmann-json3-dev", "pkg-config"}
+              if package == "reductcpp_vendor"
+              else {f"ros-{distro}-reductcpp-vendor", f"ros-{distro}-rosbag2-storage"}
+          )
+          missing = expected - dependencies
+          if missing:
+              raise SystemExit(f"{package}: missing Build-Depends: {sorted(missing)}; generated: {field}")
+          print(f"{package}: verified Build-Depends: {sorted(expected)}")
+          PY
+            mk-build-deps --install --remove --tool 'apt-get --no-install-recommends -y' debian/control
+            # Generated rules must source ROS themselves, as on the build farm.
+            env -u AMENT_PREFIX_PATH -u CMAKE_PREFIX_PATH -u COLCON_PREFIX_PATH \
+              -u LD_LIBRARY_PATH -u PYTHONPATH -u ROS_DISTRO -u ROS_VERSION -u ROS_PYTHON_VERSION \
+              DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -us -uc -Pnocheck
+            popd
+            deb_package=${package//_/-}
+            apt-get install --yes --no-install-recommends "$release_dir/ros-$ROS_DISTRO-$deb_package"_*.deb
+          done
+      - name: Test installed packages without a source overlay
+        run: |
+          unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH LD_LIBRARY_PATH PYTHONPATH
+          # Source only the installed distribution, never a colcon workspace.
+          # shellcheck source=/dev/null
+          source "/opt/ros/$ROS_DISTRO/setup.bash"
+          smoke_dir=$(mktemp -d /tmp/reductstore-debian-installation.XXXXXX)
+          cp rosbag2_storage_reductstore/test/test_installation.py "$smoke_dir/"
+          pushd "$smoke_dir"
+          python3 test_installation.py
+          popd

@@ -1,0 +1,73 @@
+From: ReductStore <contact@reduct.store>
+Subject: [PATCH] Use HTTP call signatures supported by cpp-httplib 0.10.3
+
+The Ubuntu 22.04 HTTP client accepts C strings for paths and bearer tokens.
+These calls are synchronous, so the temporary path strings remain alive
+until the request completes. Newer cpp-httplib versions accept these too.
+
+diff --git a/src/reduct/internal/http_client.cc b/src/reduct/internal/http_client.cc
+--- a/src/reduct/internal/http_client.cc
++++ b/src/reduct/internal/http_client.cc
+@@ -56,7 +56,7 @@ class HttpClient : public IHttpClient {
+     client_->set_tcp_nodelay(true);
+ 
+     if (!options.api_token.empty()) {
+-      client_->set_bearer_token_auth(options.api_token);
++      client_->set_bearer_token_auth(options.api_token.c_str());
+     }
+ 
+     // The duration overloads keep sub-second timeouts, which a cast to whole
+@@ -78,7 +78,7 @@ class HttpClient : public IHttpClient {
+   }
+ 
+   Result<std::string> Get(std::string_view path) const noexcept override {
+-    auto res = client_->Get(AddApiPrefix(path));
++    auto res = client_->Get(AddApiPrefix(path).c_str());
+     if (auto err = CheckRequest(res)) {
+       return {{}, std::move(err)};
+     }
+@@ -100,7 +100,7 @@ class HttpClient : public IHttpClient {
+     Error err = Error::kOk;
+     std::string err_body;
+     auto res = client_->Get(
+-        AddApiPrefix(path), httplib_headers,
++        AddApiPrefix(path).c_str(), httplib_headers,
+         [&](const auto& response) {
+           if (response.status != 200) {
+             err.code = response.status;
+@@ -175,7 +175,7 @@ class HttpClient : public IHttpClient {
+       httplib_headers.emplace(k, v);
+     }
+     auto res = client_->Post(
+-        AddApiPrefix(path), httplib_headers, content_length,
++        AddApiPrefix(path).c_str(), httplib_headers, content_length,
+         [&](size_t offset, size_t size, DataSink& sink) {
+           size = std::min<size_t>(size, kMaxChunkSize);
+           auto [ok, data] = callback(offset, size);
+@@ -193,7 +193,7 @@ class HttpClient : public IHttpClient {
+   }
+ 
+   Error Put(std::string_view path, std::string_view body, std::string_view mime) const noexcept override {
+-    auto res = client_->Put(AddApiPrefix(path), std::string(body), mime.data());
++    auto res = client_->Put(AddApiPrefix(path).c_str(), std::string(body), mime.data());
+     return CheckRequest(res);
+   }
+ 
+@@ -203,7 +203,7 @@ class HttpClient : public IHttpClient {
+     for (auto& [k, v] : headers) {
+       httplib_headers.emplace(k, v);
+     }
+-    auto res = client_->Patch(AddApiPrefix(path), httplib_headers, std::string(body), "");
++    auto res = client_->Patch(AddApiPrefix(path).c_str(), httplib_headers, std::string(body), "");
+     if (auto err = CheckRequest(res)) {
+       return {{}, std::move(err)};
+     }
+@@ -218,7 +218,7 @@ class HttpClient : public IHttpClient {
+       httplib_headers.emplace(k, v);
+     }
+ 
+-    auto res = client_->Delete(AddApiPrefix(path), httplib_headers);
++    auto res = client_->Delete(AddApiPrefix(path).c_str(), httplib_headers);
+     if (auto err = CheckRequest(res)) {
+       return {{}, std::move(err)};
+     }

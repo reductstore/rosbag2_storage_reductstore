@@ -1,5 +1,5 @@
 # Copyright (c) 2026 ReductStore
-# MIT License
+#
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
@@ -31,7 +31,10 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 import uuid
@@ -39,7 +42,9 @@ import uuid
 sys.path.insert(0, str(Path(__file__).parents[1] / 'python'))
 
 from rosbag2_storage_reductstore_cli.options import build_storage_options  # noqa: E402
+import rosbag2_storage_reductstore_cli.play as play_module  # noqa: E402
 from rosbag2_storage_reductstore_cli.play import PlayVerb  # noqa: E402
+import rosbag2_storage_reductstore_cli.record as record_module  # noqa: E402
 from rosbag2_storage_reductstore_cli.record import RecordVerb  # noqa: E402
 
 
@@ -49,6 +54,37 @@ class StorageOptions:
     def __init__(self, **kwargs):
         """Store keyword arguments as option attributes."""
         self.__dict__.update(kwargs)
+
+
+class ModernStorageOptions(StorageOptions):
+    """Capture options from bindings that support explicit custom data."""
+
+    def __init__(self, **kwargs):
+        """Provide the modern custom-data field alongside captured options."""
+        super().__init__(**kwargs)
+        self.custom_data = {}
+
+
+class LegacyRecorderStub:
+    """Expose only the constructor and blocking method available on Humble."""
+
+    def __init__(self, log_level):
+        """Capture the requested logging level."""
+        self.log_level = log_level
+
+    def record(self, storage, record_options, node_name):
+        """Represent the blocking recording entry point for autospecced mocks."""
+
+
+class LegacyPlayerStub:
+    """Expose only the constructor and blocking method available on Humble."""
+
+    def __init__(self, log_level):
+        """Capture the requested logging level."""
+        self.log_level = log_level
+
+    def play(self, storage, options):
+        """Represent the blocking playback entry point for autospecced mocks."""
 
 
 class RemoteStorageCliTest(unittest.TestCase):
@@ -189,6 +225,123 @@ class RemoteStorageCliTest(unittest.TestCase):
             )
 
         self.assertEqual(2, error.exception.code)
+
+    def test_records_with_legacy_transport_and_option_names(self):
+        """Map Humble topic selection and exclusions to its blocking recorder."""
+        options = SimpleNamespace(all=False)
+
+        with tempfile.NamedTemporaryFile() as config:
+            args = self.record_parser().parse_args([
+                'bucket', '--storage-config-file', config.name, '--all-topics',
+                '--exclude-topics', '/exact', '--exclude-regex', '/ignored.*',
+            ])
+            with patch.object(record_module, 'Recorder', LegacyRecorderStub), \
+                    patch.object(LegacyRecorderStub, 'record', autospec=True) as recorded, \
+                    patch.object(record_module, 'RecordOptions', return_value=options), \
+                    patch.object(record_module, 'StorageOptions', StorageOptions):
+                self.assertIsNone(RecordVerb().main(args=args))
+            args.storage_config_file.close()
+
+        recorded.assert_called_once()
+        recorder, storage, actual, node_name = recorded.call_args.args
+        self.assertEqual('info', recorder.log_level)
+        self.assertEqual('bucket', Path(storage.uri).name)
+        self.assertFalse(Path(storage.uri).exists())
+        self.assertNotIn('custom_data', vars(storage))
+        self.assertEqual('rosbag2_reductstore_recorder', node_name)
+        self.assertTrue(actual.all)
+        self.assertRegex('/exact', actual.exclude)
+        self.assertRegex('/ignored_topic', actual.exclude)
+        self.assertIsNone(re.search(actual.exclude, '/exact_suffix'))
+        self.assertNotIn('all_topics', vars(actual))
+
+    def test_rejects_unavailable_legacy_record_options(self):
+        """Do not silently ignore filters and controls missing from Humble."""
+        for arguments in (
+            ['--all-services'], ['--services', '/service'],
+            ['--topic-types', 'std_msgs/msg/String'],
+            ['--all', '--exclude-topic-types', 'std_msgs/msg/String'],
+            ['--all', '--exclude-services', '/service'],
+            ['--all', '--disable-keyboard-controls'],
+        ):
+            with self.subTest(arguments=arguments), tempfile.NamedTemporaryFile() as config:
+                args = self.record_parser().parse_args([
+                    'bucket', '--storage-config-file', config.name, *arguments,
+                ])
+                with patch.object(record_module, 'RecordOptions',
+                                  return_value=SimpleNamespace(all=False)):
+                    self.assertIn('not supported by this rosbag2 version',
+                                  RecordVerb().main(args=args))
+                args.storage_config_file.close()
+
+    def test_preserves_stateful_recording_lifecycle(self):
+        """Keep Jazzy's configured constructor and explicit spin lifecycle."""
+        recorder = Mock()
+        recorder.record.side_effect = record_module.termination_requested.set
+        options = SimpleNamespace(all_topics=False)
+        with tempfile.NamedTemporaryFile() as config:
+            args = self.record_parser().parse_args([
+                '0_requested-bucket', '--storage-config-file', config.name,
+                '--topics', '/chatter',
+            ])
+            with patch.object(record_module, 'Recorder', return_value=recorder) as factory, \
+                    patch.object(record_module, 'RecordOptions', return_value=options), \
+                    patch.object(record_module, 'StorageOptions', ModernStorageOptions), \
+                    patch.object(record_module.rosbag_api,
+                                 'convert_service_to_service_event_topic',
+                                 side_effect=lambda services: services, create=True):
+                self.assertIsNone(RecordVerb().main(args=args))
+            args.storage_config_file.close()
+        self.assertEqual(options, factory.call_args.args[1])
+        self.assertEqual({'reductstore.bucket': '0_requested-bucket'},
+                         factory.call_args.args[0].custom_data)
+        self.assertEqual(['/chatter'], options.topics)
+        recorder.start_spin.assert_called_once_with()
+        recorder.record.assert_called_once_with()
+        recorder.stop.assert_called_once_with()
+        recorder.stop_spin.assert_called_once_with()
+        self.assertFalse(record_module.termination_requested.is_set())
+
+    def test_plays_with_legacy_blocking_transport(self):
+        """Pass one storage configuration to Humble's blocking player."""
+        with tempfile.NamedTemporaryFile() as config:
+            args = self.play_parser().parse_args([
+                'bucket', '--storage-config-file', config.name, '--topics', '/chatter',
+            ])
+            with patch.object(play_module, 'Player', LegacyPlayerStub), \
+                    patch.object(LegacyPlayerStub, 'play', autospec=True) as played, \
+                    patch.object(play_module, 'StorageOptions', StorageOptions):
+                self.assertIsNone(PlayVerb().main(args=args))
+            args.storage_config_file.close()
+        played.assert_called_once()
+        player, storage, options = played.call_args.args
+        self.assertEqual('info', player.log_level)
+        self.assertEqual('bucket', storage.uri)
+        self.assertEqual(['/chatter'], options.topics_to_filter)
+
+    def test_waits_with_available_stateful_playback_api(self):
+        """Support stateful bindings with and without the exclusive wait method."""
+        for exclusive in (False, True):
+            with self.subTest(exclusive=exclusive), tempfile.NamedTemporaryFile() as config:
+                methods = ['start_spin', 'play', 'stop', 'stop_spin',
+                           'wait_for_playback_to_finish']
+                if exclusive:
+                    methods.append('wait_for_playback_to_finish_exclusively')
+                player = Mock(spec=methods)
+                wait = (player.wait_for_playback_to_finish_exclusively if exclusive
+                        else player.wait_for_playback_to_finish)
+                wait.return_value = True
+                args = self.play_parser().parse_args([
+                    'bucket', '--storage-config-file', config.name,
+                ])
+                with patch.object(play_module, 'Player', return_value=player), \
+                        patch.object(play_module, 'StorageOptions', StorageOptions):
+                    self.assertIsNone(PlayVerb().main(args=args))
+                args.storage_config_file.close()
+                wait.assert_called_once_with(0.1)
+                player.start_spin.assert_called_once_with()
+                player.stop.assert_called_once_with()
+                player.stop_spin.assert_called_once_with()
 
     @unittest.skipUnless(
         os.environ.get('REDUCTSTORE_URL'),
@@ -357,7 +510,7 @@ class RemoteStorageCliTest(unittest.TestCase):
         from rclpy.qos import qos_profile_sensor_data
         from std_msgs.msg import String
 
-        bucket = f'remote-record-{uuid.uuid4().hex}'
+        bucket = f'0_remote-record-{uuid.uuid4().hex}'
         with tempfile.TemporaryDirectory() as directory:
             config_path = self.write_config(directory)
             rclpy.init()
